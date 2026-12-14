@@ -1,0 +1,10 @@
+{
+  "name": "Escala de Pregadores",
+  "short_name": "Escala",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0D0C22",
+  "theme_color": "#0D0C22",
+  "lang": "pt-BR",
+  "icons": [{ "src": "img/icon.png", "sizes": "512x512", "type": "image/png" }]
+}
