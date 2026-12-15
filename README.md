@@ -21,6 +21,8 @@ App para celular Android que monta a escala de pregadores do mês e gera o PDF p
 - **Copiar do mês anterior:** ao criar a escala, dá para repetir a equipe e/ou os pregadores do mesmo culto do mês anterior.
 - **Observação em cada culto:** sai na escala, no PDF e no texto.
 - **Cópia de segurança:** lembrete no dia 1º de cada mês e aviso na tela inicial quando a última cópia tem mais de 30 dias.
+- **Evangelismo na escala já feita:** na escala (mesmo em rascunho) dá para adicionar ou tirar um período especial. Os cultos do período são à noite e, se você marcar, ficam no lugar do culto normal da noite (quarta, domingo…). Quem já estava escalado passa para o evangelismo, e ao tirar o período os cultos normais voltam.
+- **Gerenciar escalas:** cada escala é Rascunho ou Concluída, com filtro, separação por ano, data da última edição e do último envio, e a opção de duplicar para outro mês. Tudo é salvo sozinho a cada mudança.
 - **Pessoas e ministérios:** cadastro de quem ajuda (pessoa ou ministério/grupo), com as funções que cada um pode fazer: pregador, recepção, sonoplastia, diáconos, louvor especial etc. Na hora de montar a escala, cada função mostra os nomes cadastrados para tocar, e dá para escolher um ou mais. Nomes novos digitados entram no cadastro sozinhos. O preenchimento automático usa só os pregadores cadastrados.
 - **PDF e imagem:** três formatos (Folha A4, Quadrado, Story) e três modelos (Roxo oficial, Claro, Vinho MM), com as logos. O botão "Enviar PDF para a igreja" abre o compartilhamento do celular, com WhatsApp e outros apps.
 - **Cópia de segurança:** em Configurações (engrenagem no Início). Tudo fica salvo só no celular, então faça uma cópia de vez em quando.

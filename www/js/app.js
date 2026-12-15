@@ -136,10 +136,38 @@
   function contarCultos(f) {
     var n = 0, d = new Date(f.ano, f.mes - 1, 1);
     while (d.getMonth() === f.mes - 1) { if (f.dias[d.getDay()]) n += turnosForm(f, d.getDay()).length; d.setDate(d.getDate() + 1); }
-    f.periodos.forEach(function (p) { if (p.inicio && p.fim && p.fim >= p.inicio) n += Math.round((pd(p.fim) - pd(p.inicio)) / 864e5) + 1; });
+    f.periodos.forEach(function (p) {
+      if (!(p.inicio && p.fim && p.fim >= p.inicio)) return;
+      var x = pd(p.inicio), end = pd(p.fim);
+      while (x <= end) { n++; if (p.substitui !== false && x.getMonth() === f.mes - 1 && f.dias[x.getDay()] && turnosForm(f, x.getDay()).indexOf('Noite') >= 0) n--; x.setDate(x.getDate() + 1); }
+    });
     return n;
   }
   function novoCulto(data, turno, periodo) { return { data: data, turno: turno || '', programacao: '', progCal: '', pregador: '', funcao: 'Pregador', plataforma: '', periodo: periodo || '', funcoes: {} }; }
+  /* Cria os cultos de um período (ex.: evangelismo, à noite). Com "substitui", o culto da noite
+     daquele dia (quarta, domingo…) sai da escala e o evangelismo fica no lugar; quem já estava
+     escalado nele passa para o culto do evangelismo. O culto da manhã/tarde continua. */
+  function aplicarPeriodo(e, p) {
+    p.substituidos = [];
+    var x = pd(p.inicio), end = pd(p.fim), n = 0;
+    while (x <= end) {
+      var d = iso(x), novo = novoCulto(d, 'Noite', p.nome);
+      if (p.substitui) {
+        var sai = e.cultos.filter(function (c) { return c.data === d && !c.periodo && (c.turno === 'Noite' || (!c.turno && wd(d) !== 6)); });
+        sai.forEach(function (c) {
+          p.substituidos.push(c);
+          if (c.pregador && !novo.pregador) { novo.pregador = c.pregador; novo.funcao = c.funcao; }
+          if (c.plataforma && !novo.plataforma) novo.plataforma = c.plataforma;
+          Object.keys(c.funcoes || {}).forEach(function (k) { if (!novo.funcoes[k]) novo.funcoes[k] = c.funcoes[k]; });
+          if (c.obs && !novo.obs) novo.obs = c.obs;
+        });
+        e.cultos = e.cultos.filter(function (c) { return sai.indexOf(c) < 0; });
+      }
+      e.cultos.push(novo); n++;
+      x.setDate(x.getDate() + 1);
+    }
+    return n;
+  }
   function escalaAnterior(ano, mes) { var pm = mes === 1 ? 12 : mes - 1, pa = mes === 1 ? ano - 1 : ano; return S.escalas.filter(function (x) { return x.ano === pa && x.mes === pm; })[0]; }
   function copiarAnterior(e, ant, equipe, preg) {
     var conta = {};
@@ -154,7 +182,7 @@
   }
   function gerarEscala(f) {
     var calIds = f.incluirCal ? Object.keys(f.cals).filter(function (k) { return f.cals[k]; }) : [];
-    var e = { id: uid('esc'), ano: f.ano, mes: f.mes, dias: CHIP_ORDEM.filter(function (d) { return f.dias[d]; }), turnos: {}, plataforma: f.plataforma, completa: !!f.completa, incluirCal: f.incluirCal, cals: calIds, periodos: [], cultos: [] };
+    var e = { id: uid('esc'), status: 'rascunho', criada: hoje(), atualizada: hoje(), ano: f.ano, mes: f.mes, dias: CHIP_ORDEM.filter(function (d) { return f.dias[d]; }), turnos: {}, plataforma: f.plataforma, completa: !!f.completa, incluirCal: f.incluirCal, cals: calIds, periodos: [], cultos: [] };
     e.dias.forEach(function (d) { e.turnos[d] = turnosForm(f, d); });
     var d = new Date(f.ano, f.mes - 1, 1);
     while (d.getMonth() === f.mes - 1) {
@@ -163,9 +191,8 @@
     }
     f.periodos.forEach(function (p) {
       if (!p.nome || !p.inicio || !p.fim || p.fim < p.inicio) return;
-      e.periodos.push({ nome: p.nome, inicio: p.inicio, fim: p.fim });
-      var x = pd(p.inicio), end = pd(p.fim);
-      while (x <= end) { e.cultos.push(novoCulto(iso(x), '', p.nome)); x.setDate(x.getDate() + 1); }
+      var per = { nome: p.nome, inicio: p.inicio, fim: p.fim, substitui: p.substitui !== false };
+      e.periodos.push(per); aplicarPeriodo(e, per);
     });
     e.cultos.forEach(function (c) { c.programacao = c.progCal = calcProg(e, c); });
     sortCultos(e);
@@ -256,6 +283,7 @@
     if (S.avisos.backup == null) S.avisos.backup = true;
     if (!S.avisos.quando) S.avisos.quando = 'vespera';
     S.escalas.forEach(function (e) {
+      if (!e.status) e.status = 'rascunho';
       e.cultos.forEach(function (c) { if (c.turno == null) c.turno = ''; });
       e.cultos.forEach(function (c) { if (c.progCal == null) c.progCal = calcProg(e, c); });
     });
@@ -389,10 +417,17 @@
       (c.obs ? '<span class="mini" style="font-style:italic">Obs.: ' + esc(c.obs) + '</span>' : '') +
       (completa ? (function () { var q = equipeCompleta(c); return '<span class="mini" style="color:' + (q.feitos === q.total ? '#8FE3B0' : 'var(--muted)') + '">Equipe: ' + q.feitos + ' de ' + q.total + '</span>'; })() : '') + '</span></button>';
   }
+  function dataBr(i) { return i ? i.slice(8, 10) + '/' + i.slice(5, 7) : ''; }
+  function concluida(e) { return e.status === 'concluida'; }
+  function tocar(e) { e.atualizada = hoje(); }
   function escalaItem(e) {
-    var n = preenchidos(e), t = e.cultos.length;
-    return '<button class="item" data-a="go" data-v="revisar" data-id="' + e.id + '"><span class="grow stack" style="gap:3px"><span class="t">' + nomeEscala(e) + '</span><span class="s">' + n + ' de ' + t + ' cultos preenchidos</span></span>' +
-      '<span class="pill ' + (n === t ? 'ok' : '') + '">' + (n === t ? 'Completa' : 'Rascunho') + '</span></button>';
+    var n = preenchidos(e), t = e.cultos.length, info = [];
+    if (e.atualizada) info.push('Editada ' + dataBr(e.atualizada));
+    if (e.enviadaEm) info.push('Enviada ' + dataBr(e.enviadaEm));
+    return '<button class="item" data-a="go" data-v="revisar" data-id="' + e.id + '"><span class="grow stack" style="gap:3px"><span class="t">' + nomeEscala(e) + '</span>' +
+      '<span class="s">' + n + ' de ' + t + ' preenchidos · ' + (e.completa ? 'Completa' : 'Só pregadores') + ((e.periodos || []).length ? ' · ' + e.periodos.map(function (p) { return p.nome; }).join(', ') : '') + '</span>' +
+      (info.length ? '<span class="mini">' + info.join(' · ') + '</span>' : '') + '</span>' +
+      '<span class="pill ' + (concluida(e) ? 'ok' : '') + '">' + (concluida(e) ? 'Concluída' : 'Rascunho') + '</span></button>';
   }
   function escalasOrdenadas() { return S.escalas.slice().sort(function (a, b) { return (b.ano * 12 + b.mes) - (a.ano * 12 + a.mes); }); }
 
@@ -464,6 +499,11 @@
     });
     cultos.sort(function (a, b) { return a.data < b.data ? -1 : a.data > b.data ? 1 : rankCulto(a) - rankCulto(b); });
     return { id: 'periodo', ano: +r.ini.slice(0, 4), mes: +r.ini.slice(5, 7), rotulo: periodo === 'mes' ? '' : rotuloPeriodo(periodo, r), cultos: cultos, periodos: periodos, completa: completa, incluirCal: incl, r: r, periodo: periodo };
+  }
+  function marcarEnviada(v) {
+    if (v.periodo !== 'mes') return;
+    var ids = {}; v.cultos.forEach(function (c) { ids[c._esc] = 1; });
+    S.escalas.forEach(function (e) { if (ids[e.id]) e.enviadaEm = hoje(); }); save();
   }
   function atribuicoes(c) {
     var l = [];
@@ -638,8 +678,14 @@
     }).join('') + '</div>';
   };
   V.escalas = function () {
-    return '<h1>Escalas</h1><button class="btn" data-a="go" data-v="nova">' + ICON.plus + 'Nova escala</button>' +
-      (S.escalas.length ? '<div class="list">' + escalasOrdenadas().map(escalaItem).join('') + '</div>' : '<p class="p">Nenhuma escala ainda.</p>');
+    var f = UI.p.filtroEsc || 'todas', lista = escalasOrdenadas().filter(function (e) { return f === 'todas' || (f === 'concluidas' ? concluida(e) : !concluida(e)); });
+    var anos = {}; lista.forEach(function (e) { (anos[e.ano] = anos[e.ano] || []).push(e); });
+    var cont = function (k) { return S.escalas.filter(function (e) { return k === 'todas' || (k === 'concluidas' ? concluida(e) : !concluida(e)); }).length; };
+    return '<div class="stack" style="gap:4px"><h1>Escalas</h1><span class="hint">Tudo é salvo sozinho no celular a cada mudança.</span></div><button class="btn" data-a="go" data-v="nova">' + ICON.plus + 'Nova escala</button>' +
+      '<div class="chips" style="grid-template-columns:repeat(3,1fr)">' + [['todas', 'Todas'], ['rascunhos', 'Rascunhos'], ['concluidas', 'Concluídas']].map(function (o) {
+        return '<button class="chip' + (f === o[0] ? ' on' : '') + '" data-a="filtroEsc" data-val="' + o[0] + '">' + o[1] + ' (' + cont(o[0]) + ')</button>'; }).join('') + '</div>' +
+      (lista.length ? Object.keys(anos).sort(function (a, b) { return b - a; }).map(function (a) { return '<div class="month-h" style="padding:4px 0 0">' + a + '</div><div class="list">' + anos[a].map(escalaItem).join('') + '</div>'; }).join('')
+        : '<p class="p">Nenhuma escala ' + (f === 'concluidas' ? 'concluída' : f === 'rascunhos' ? 'em rascunho' : '') + '.</p>');
   };
 
   function novoForm() {
@@ -674,7 +720,8 @@
       '<div class="card stack" style="gap:12px"><div class="stack" style="gap:3px"><span class="t" style="font-weight:600;color:#fff">Períodos especiais</span><span class="hint">Evangelismo, semana de oração: culto todos os dias de uma data até outra.</span></div>' +
       f.periodos.map(function (p, i) {
         return '<div class="period"><div class="row"><input class="input grow" placeholder="Nome (ex.: Evangelismo)" data-fp="' + i + '" data-k="nome" value="' + esc(p.nome) + '"><button class="x" data-a="rmPer" data-i="' + i + '" aria-label="Remover período">×</button></div>' +
-          '<div class="two"><label class="field"><span class="label">De</span><input class="input" type="date" data-fp="' + i + '" data-k="inicio" value="' + esc(p.inicio) + '"></label><label class="field"><span class="label">Até</span><input class="input" type="date" data-fp="' + i + '" data-k="fim" value="' + esc(p.fim) + '"></label></div></div>';
+          '<div class="two"><label class="field"><span class="label">De</span><input class="input" type="date" data-fp="' + i + '" data-k="inicio" value="' + esc(p.inicio) + '"></label><label class="field"><span class="label">Até</span><input class="input" type="date" data-fp="' + i + '" data-k="fim" value="' + esc(p.fim) + '"></label></div>' +
+          '<button class="check' + (p.substitui !== false ? ' on' : '') + '" data-a="perSubst" data-i="' + i + '"><i></i>Fica no lugar do culto da noite (quarta, domingo…)</button></div>';
       }).join('') +
       '<button class="btn ghost small" data-a="addPer" style="border-style:dashed">' + ICON.plus + 'Adicionar período</button></div>' +
       '<div class="card between"><div class="stack" style="gap:3px"><span class="t" style="font-weight:600;color:#fff">Incluir plataforma</span><span class="hint">Campo extra em cada culto</span></div><button class="switch' + (f.plataforma ? ' on' : '') + '" data-a="tog" data-k="plataforma" aria-pressed="' + f.plataforma + '" aria-label="Incluir plataforma"></button></div>' +
@@ -698,13 +745,20 @@
   V.revisar = function () {
     var e = escala(UI.p.id); if (!e) { UI.view = 'escalas'; return V.escalas(); }
     return back('escalas') + '<div class="stack" style="gap:4px"><h1>' + nomeEscala(e) + '</h1><span class="p">' + preenchidos(e) + ' de ' + e.cultos.length + ' preenchidos · toque para editar</span></div>' + avisoMudanca(e) +
+      '<div class="card between" style="padding:12px 16px;border:1.5px solid ' + (concluida(e) ? '#8FE3B0' : 'var(--hi)') + '"><div class="stack" style="gap:2px"><span class="t" style="font-weight:600;color:#fff">' + (concluida(e) ? 'Escala concluída' : 'Rascunho') + '</span><span class="hint">' +
+        (concluida(e) ? 'Pronta para enviar. Ainda dá para editar.' : 'Salva sozinha a cada mudança. Marque como concluída quando terminar.') + (e.enviadaEm ? ' Enviada em ' + dataBr(e.enviadaEm) + '.' : '') + '</span></div>' +
+        '<button class="btn small' + (concluida(e) ? ' ghost' : '') + '" data-a="togStatus" style="flex-shrink:0;min-height:40px;padding:0 12px">' + (concluida(e) ? 'Reabrir' : 'Concluir') + '</button></div>' +
       '<div class="card between" style="padding:12px 16px"><div class="stack" style="gap:2px"><span class="t" style="font-weight:600;color:#fff">' + (e.completa ? 'Escala completa' : 'Só pregadores') + '</span><span class="hint">' + (e.completa ? 'Toque em um culto para preencher a equipe' : 'Ligue para incluir recepção, sonoplastia, diáconos…') + '</span></div><button class="switch' + (e.completa ? ' on' : '') + '" data-a="togCompleta" aria-pressed="' + !!e.completa + '" aria-label="Escala completa"></button></div>' +
       (function () { var cf = conflitos(e); return cf.length ? '<div class="card stack" style="gap:6px;border:1.5px solid var(--danger)"><span class="t" style="font-weight:600;color:#fff">Atenção</span>' + cf.slice(0, 6).map(function (x) { return '<span class="mini" style="color:var(--sub)">• ' + esc(x.msg) + '</span>'; }).join('') + (cf.length > 6 ? '<span class="mini">e mais ' + (cf.length - 6) + '</span>' : '') + '</div>' : ''; })() +
       '<div class="btns2"><button class="btn small" data-a="go" data-v="enviar" data-per="mes" data-data="' + e.ano + '-' + pad(e.mes) + '-01">' + ICON.share + 'Enviar no grupo</button><button class="btn ghost small" data-a="go" data-v="avisar" data-per="mes" data-data="' + e.ano + '-' + pad(e.mes) + '-01">Avisar no privado</button></div>' +
       '<div class="list">' + e.cultos.map(function (c, i) { return cultoRow(c, i, e.completa); }).join('') + '</div>' +
+      '<div class="card stack" style="gap:10px"><div class="stack" style="gap:3px"><span class="t" style="font-weight:600;color:#fff">Períodos especiais</span><span class="hint">Evangelismo, semana de oração… Os cultos do período entram na escala e você escolhe quem prega em cada noite.</span></div>' +
+        (e.periodos || []).map(function (p, i) { var n = e.cultos.filter(function (c) { return c.periodo === p.nome; }).length; return '<div class="period" style="flex-direction:row;align-items:center"><div class="grow stack" style="gap:2px"><span class="t" style="color:#fff;font-weight:600">' + esc(p.nome) + '</span><span class="mini">' + dataBr(p.inicio) + ' a ' + dataBr(p.fim) + ' · ' + n + ' cultos' + ((p.substituidos || []).length ? ' · no lugar de ' + p.substituidos.length + ' cultos da noite' : '') + '</span></div><button class="x" data-a="perRm" data-i="' + i + '" aria-label="Remover ' + esc(p.nome) + '">×</button></div>'; }).join('') +
+        '<button class="btn ghost small" data-a="perAddForm" style="border-style:dashed">' + ICON.plus + 'Adicionar período (ex.: evangelismo)</button></div>' +
       '<button class="btn ghost" data-a="addCulto">' + ICON.plus + 'Adicionar culto avulso</button>' +
       '<button class="btn ghost" data-a="auto">Preencher vazios automaticamente</button>' +
       '<button class="btn" data-a="go" data-v="pdf" data-id="' + e.id + '">Gerar PDF</button>' +
+      '<button class="btn ghost" data-a="dupForm">Duplicar para outro mês</button>' +
       '<button class="btn danger" data-a="delEscala">Excluir esta escala</button>';
   };
 
@@ -931,7 +985,7 @@
     avNav: function (el) { navPer(+el.dataset.n); },
     envFmt: function (el) { UI.p.fmt = el.dataset.val; render(); },
     envCont: function (el) { UI.p.cont = el.dataset.val; render(); },
-    envTexto: function () { var v = escalaDoPeriodo(UI.p.periodo || 'semana', UI.p.data || hoje()); compartilharTexto(textoGrupo(v, v.completa && (UI.p.cont || 'completa') === 'completa'), 'Escala ' + S.igreja); },
+    envTexto: function () { var v = escalaDoPeriodo(UI.p.periodo || 'semana', UI.p.data || hoje()); marcarEnviada(v); compartilharTexto(textoGrupo(v, v.completa && (UI.p.cont || 'completa') === 'completa'), 'Escala ' + S.igreja); },
     envCopiar: function () { var v = escalaDoPeriodo(UI.p.periodo || 'semana', UI.p.data || hoje()); copiar(textoGrupo(v, v.completa && (UI.p.cont || 'completa') === 'completa')); },
     envArquivo: async function () {
       var v = escalaDoPeriodo(UI.p.periodo || 'semana', UI.p.data || hoje()), fmt = UI.p.fmt || 'png';
@@ -939,7 +993,7 @@
       try {
         var nome = 'Escala ' + S.igreja.replace(/[^\wÀ-ú ]/g, '') + ' - ' + tituloPeriodo(v).replace(/\//g, '-');
         var b = fmt === 'pdf' ? await pdfDe(v, 2) : await pngDe(v, 1.5);
-        busy(false); await shareBlob(b, nome + (fmt === 'pdf' ? '.pdf' : '.png'), 'Escala ' + S.igreja);
+        busy(false); marcarEnviada(v); await shareBlob(b, nome + (fmt === 'pdf' ? '.pdf' : '.png'), 'Escala ' + S.igreja);
       } catch (err) { busy(false); console.error(err); toast('Não foi possível gerar o arquivo'); }
     },
     avEnviar: function (el) {
@@ -971,7 +1025,8 @@
     },
     tog: function (el) { var f = UI.p.form; f[el.dataset.k] = !f[el.dataset.k]; render(); },
     calchk: function (el) { var f = UI.p.form; f.cals[el.dataset.id] = !f.cals[el.dataset.id]; render(); },
-    addPer: function () { UI.p.form.periodos.push({ nome: 'Evangelismo', inicio: '', fim: '' }); render(); },
+    addPer: function () { UI.p.form.periodos.push({ nome: 'Evangelismo', inicio: '', fim: '', substitui: true }); render(); },
+    perSubst: function (el) { var p = UI.p.form.periodos[+el.dataset.i]; p.substitui = p.substitui === false; render(); },
     rmPer: function (el) { UI.p.form.periodos.splice(+el.dataset.i, 1); render(); },
     gerar: async function () {
       var f = UI.p.form;
@@ -998,11 +1053,60 @@
       if (c.plataforma) registrar(separaNomes(c.plataforma), 'Plataforma');
       Object.keys(c.funcoes).forEach(function (r) { registrar(separaNomes(c.funcoes[r]), r); });
       if (i < 0) c.progCal = calcProg(e, c);
-      sortCultos(e); save(); closeSheet(); render();
+      sortCultos(e); tocar(e); save(); closeSheet(); render();
     },
     rmCulto: async function (el) { if (!(await ask('Remover este culto da escala?', 'Remover'))) return; var e = escala(UI.p.id); e.cultos.splice(+el.dataset.i, 1); save(); closeSheet(); render(); },
-    auto: function () { var e = escala(UI.p.id), n = autoPreencher(e); if (n) { save(); render(); toast(n + ' cultos preenchidos. Confira e troque se quiser.'); } else if (pessoasDe('Pregador').length) toast('Não há cultos vazios'); },
+    auto: function () { var e = escala(UI.p.id), n = autoPreencher(e); if (n) { tocar(e); save(); render(); toast(n + ' cultos preenchidos. Confira e troque se quiser.'); } else if (pessoasDe('Pregador').length) toast('Não há cultos vazios'); },
     delEscala: async function () { var e = escala(UI.p.id); if (!(await ask('Excluir a escala de ' + nomeEscala(e) + '?', 'Excluir'))) return; S.escalas = S.escalas.filter(function (x) { return x !== e; }); save(); go('escalas'); },
+    filtroEsc: function (el) { UI.p.filtroEsc = el.dataset.val; render(); },
+    togStatus: function () { var e = escala(UI.p.id); e.status = concluida(e) ? 'rascunho' : 'concluida'; tocar(e); save(); render(); toast(concluida(e) ? 'Escala concluída' : 'Escala voltou para rascunho'); },
+    perAddForm: function () {
+      var e = escala(UI.p.id), ini = e.ano + '-' + pad(e.mes) + '-01';
+      sheet('<div class="between"><h1 style="font-size:20px">Novo período</h1><button class="x" data-a="closeSheet" aria-label="Fechar">×</button></div>' +
+        '<label class="field"><span class="label">Nome</span><input class="input" id="pnome" value="Evangelismo" autocomplete="off"></label>' +
+        '<div class="two"><label class="field"><span class="label">De</span><input class="input" type="date" id="pini" value="' + ini + '"></label><label class="field"><span class="label">Até</span><input class="input" type="date" id="pfim" value="' + ini + '"></label></div>' +
+        '<button class="check on" data-a="pfun" id="psub"><i></i>Fica no lugar do culto da noite (quarta, domingo…)</button>' +
+        '<span class="hint">Cria um culto à noite para cada dia do período. Ligado acima, o culto normal da noite desses dias sai da escala e quem já estava escalado nele passa para o evangelismo. O culto de sábado de manhã continua.</span>' +
+        '<button class="btn" data-a="perAdd">Adicionar período</button>');
+    },
+    perAdd: function () {
+      var e = escala(UI.p.id), nome = document.getElementById('pnome').value.trim(), ini = document.getElementById('pini').value, fim = document.getElementById('pfim').value;
+      if (!nome || !ini || !fim) { toast('Preencha o nome e as datas'); return; }
+      if (fim < ini) { toast('A data final vem antes da inicial'); return; }
+      if (Math.round((pd(fim) - pd(ini)) / 864e5) > 60) { toast('Período longo demais (máximo 60 dias)'); return; }
+      e.periodos = e.periodos || [];
+      if (e.periodos.some(function (p) { return p.nome.toLowerCase() === nome.toLowerCase(); })) { toast('Já existe um período com esse nome'); return; }
+      var per = { nome: nome, inicio: ini, fim: fim, substitui: document.getElementById('psub').classList.contains('on') };
+      e.periodos.push(per); var n = aplicarPeriodo(e, per);
+      sortCultos(e); tocar(e); save(); closeSheet(); render();
+      toast(n + ' cultos de ' + nome + ' adicionados' + (per.substituidos.length ? '; ' + per.substituidos.length + ' cultos da noite substituídos' : ''));
+    },
+    perRm: async function (el) {
+      var e = escala(UI.p.id), p = e.periodos[+el.dataset.i];
+      if (!(await ask('Remover o período "' + p.nome + '" e os cultos dele desta escala?' + ((p.substituidos || []).length ? ' Os cultos normais da noite desses dias voltam para a escala.' : ''), 'Remover'))) return;
+      e.cultos = e.cultos.filter(function (c) { return c.periodo !== p.nome; }).concat(p.substituidos || []); e.periodos.splice(+el.dataset.i, 1); sortCultos(e); tocar(e); save(); render();
+    },
+    dupForm: function () {
+      var e = escala(UI.p.id), mes = e.mes === 12 ? 1 : e.mes + 1, ano = e.mes === 12 ? e.ano + 1 : e.ano;
+      sheet('<div class="between"><h1 style="font-size:20px">Duplicar escala</h1><button class="x" data-a="closeSheet" aria-label="Fechar">×</button></div>' +
+        '<span class="hint">Cria a escala de outro mês com os mesmos dias, horários e tipo. Os nomes são copiados pelo mesmo culto (1º sábado com 1º sábado…).</span>' +
+        '<div class="two"><label class="field"><span class="label">Mês</span><select class="input" id="dmes">' + MESES.map(function (m, i) { return '<option value="' + (i + 1) + '"' + (mes === i + 1 ? ' selected' : '') + '>' + m + '</option>'; }).join('') + '</select></label>' +
+        '<label class="field"><span class="label">Ano</span><input class="input" type="number" id="dano" value="' + ano + '"></label></div>' +
+        '<button class="check on" data-a="pfun"><i></i>Copiar a equipe</button><button class="check" data-a="pfun"><i></i>Copiar os pregadores</button>' +
+        '<button class="btn" data-a="dupFazer">Duplicar</button>');
+    },
+    dupFazer: async function () {
+      var e = escala(UI.p.id), mes = +document.getElementById('dmes').value, ano = +document.getElementById('dano').value, chk = document.querySelectorAll('.sheet .check');
+      var equipe = chk[0].classList.contains('on'), preg = chk[1].classList.contains('on');
+      var existe = S.escalas.filter(function (x) { return x.ano === ano && x.mes === mes; })[0];
+      if (existe === e) { toast('Escolha outro mês'); return; }
+      if (existe && !(await ask('Já existe a escala de ' + MESES[mes - 1] + ' ' + ano + '. Substituir?', 'Substituir'))) return;
+      if (existe) S.escalas = S.escalas.filter(function (x) { return x !== existe; });
+      var dias = {}, cals = {}; (e.dias || []).forEach(function (d) { dias[d] = true; }); (e.cals || []).forEach(function (c) { cals[c] = true; });
+      var nova = gerarEscala({ ano: ano, mes: mes, dias: dias, turnos: clone(e.turnos || {}), incluirCal: e.incluirCal, cals: cals, plataforma: e.plataforma, completa: e.completa, periodos: [] });
+      copiarAnterior(nova, e, equipe, preg); tocar(nova);
+      S.escalas.push(nova); save(); closeSheet(); toast('Escala de ' + MESES[mes - 1] + ' criada'); go('revisar', { id: nova.id });
+    },
     togCompleta: function () { var e = escala(UI.p.id); e.completa = !e.completa; save(); render(); },
     verMud: function () {
       var e = escala(UI.p.id), m = mudancas(e);
@@ -1019,7 +1123,7 @@
     mudManter: function (el) { var e = escala(UI.p.id), c = e.cultos[+el.dataset.i]; c.progCal = calcProg(e, c); save(); render(); if (mudancas(e).length) A.verMud(); else closeSheet(); },
     mudTodas: function () { var e = escala(UI.p.id); mudancas(e).forEach(function (x) { x.c.programacao = x.novo; x.c.progCal = x.novo; }); save(); closeSheet(); render(); toast('Programações atualizadas'); },
     pref: function (el) { S.prefs[el.dataset.k] = el.dataset.val; save(); render(); },
-    sharePdf: async function () { var e = escala(UI.p.id); busy(true, 'Gerando PDF…'); try { var b = await pdfBlob(e); busy(false); await shareBlob(b, arquivo(e, 'pdf'), 'Escala de Pregadores – ' + nomeEscala(e)); } catch (err) { busy(false); toast('Não foi possível gerar o PDF'); console.error(err); } },
+    sharePdf: async function () { var e = escala(UI.p.id); busy(true, 'Gerando PDF…'); try { var b = await pdfBlob(e); busy(false); e.enviadaEm = hoje(); save(); await shareBlob(b, arquivo(e, 'pdf'), 'Escala de Pregadores – ' + nomeEscala(e)); } catch (err) { busy(false); toast('Não foi possível gerar o PDF'); console.error(err); } },
     dlPdf: async function () { var e = escala(UI.p.id); busy(true, 'Gerando PDF…'); try { var b = await pdfBlob(e); busy(false); download(b, arquivo(e, 'pdf')); } catch (err) { busy(false); toast('Não foi possível gerar o PDF'); console.error(err); } },
     dlImg: async function () {
       var e = escala(UI.p.id); busy(true, 'Gerando imagem…');
